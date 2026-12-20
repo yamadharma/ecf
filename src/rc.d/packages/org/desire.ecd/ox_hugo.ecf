@@ -1,6 +1,7 @@
-;;; -*- mode: emacs-lisp; lexical-binding: t; coding: utf-8-unix; -*-
-;;; A carefully crafted Org exporter back-end for Hugo
+;;; A carefully crafted Org exporter back-end for Hugo ;;; -*- mode: emacs-lisp; lexical-binding: t; coding: utf-8-unix; -*-
 ;; https://github.com/kaushalmodi/ox-hugo
+
+;;; Code:
 
 (desire 'ox-hugo)
 
@@ -9,21 +10,21 @@
 
 (require 'org-id)
 
-;;; Raw export of mermaid block
+;;;; Raw export of mermaid block
 (with-eval-after-load 'ox-hugo
   (add-to-list 'org-hugo-special-block-type-properties '("mermaid" . (:raw t))))
 
-;;; Disable heading of Bibliography section
+;;;; Disable heading of Bibliography section
 ;; (with-eval-after-load 'ox-hugo
 ;;   (plist-put org-hugo-citations-plist :bibliography-section-heading "Литература"))
 
-;;; Hugo orgmode exporter
+;;;; Hugo orgmode exporter
 ;; If you want the auto-exporting on file saves
 ;; (require 'ox-hugo-auto-export)
 
 
-;;; Ignore tags when export
-;;; https://www.reddit.com/r/orgmode/comments/8166p9/can_orgexport_or_oxhugo_ignore_some_tags/
+;;;; Ignore tags when export
+;;;; https://www.reddit.com/r/orgmode/comments/8166p9/can_orgexport_or_oxhugo_ignore_some_tags/
 (setopt ecf/tags-categories-to-be-removed '("MOC"))
 (setopt ecf/tags-categories-to-be-removed '("ATTACH"))
 
@@ -38,5 +39,59 @@
 (add-to-list 'org-hugo-tag-processing-functions
              #'org-hugo--tag-processing-fn-remove-tags-maybe)
 
-;;;
+;;;; Export hugo slides
 
+(defun ecf/org-clean-title-for-slug (raw-title)
+  "Очищает строку заголовка Org-mode от ссылок, TODO, тегов и форматирования."
+  (let ((title raw-title))
+    ;; 1. Убираем ключевые слова TODO/DONE в начале
+    (setq title (replace-regexp-in-string
+                 (concat "^" (regexp-opt org-todo-keywords-1 t) "\\b[ \t]*")
+                 "" title))
+    ;; 2. Убираем теги в конце строки (:tag1:tag2:)
+    (setq title (replace-regexp-in-string "[ \t]+:[[:alnum:]_@#%:]+:[ \t]*$" "" title))
+    ;; 3. Убираем приоритеты [#A]
+    (setq title (replace-regexp-in-string "\\[#[A-Z0-9]\\][ \t]*" "" title))
+    ;; 4. Преобразуем Org-ссылки [[url][Описание]] -> Описание, [[url]] -> url
+    (setq title (org-link-display-format title))
+    ;; 5. Убираем маркеры inline-форматирования (*bold*, /italic/, =code=, ~verbatim~, _underline_, +strike+)
+    (setq title (replace-regexp-in-string
+                 "\\(?:^\\|[ \t(\[{]\\)\\([*/=_~+]\\)\\([^ \t\n].*?\\)\\1\\(?:$\\|[ \t.,;:!?)\]}]\\)"
+                 " \\2 " title))
+    ;; 6. Схлопываем лишние пробелы по краям и внутри
+    (string-trim (replace-regexp-in-string "[ \t]+" " " title))))
+
+(defun ecf/ox-hugo-auto-slides (backend)
+  "Автоматически превращает ** в разделы, а *** в слайды с авто-ID и параметрами фона для HugoBlox."
+  (when (and (eq backend 'hugo)
+             (string= (org-entry-get nil "EXPORT_HUGO_TYPE" t) "slides"))
+    (save-excursion
+      (goto-char (point-min))
+      (let ((end (copy-marker (point-max)))
+            (first-slide t))
+        (while (re-search-forward "^\\(\\*\\{2,3\\}\\) \\(.*\\)$" end t)
+          (let* ((level (length (match-string 1)))
+                 (raw-title (match-string 2))
+                 (clean-title (ecf/org-clean-title-for-slug raw-title))
+                 (slug (if (fboundp 'org-hugo-slug)
+                           (org-hugo-slug clean-title)
+                         (replace-regexp-in-string "[^[:alnum:]]+" "-" (downcase clean-title))))
+                 (bg-color (org-entry-get nil "SLIDE_BG_COLOR"))
+                 (bg-image (org-entry-get nil "SLIDE_BG_IMAGE"))
+                 (params (list (format "id=%S" slug))))
+            (when bg-color
+              (setq params (append params (list (format "background-color=%S" bg-color)))))
+            (when bg-image
+              (setq params (append params (list (format "background-image=%S" bg-image)))))
+            (beginning-of-line)
+            (if first-slide
+                (setq first-slide nil)
+              (insert "\n-----\n"))
+            (when (or (= level 3) bg-color bg-image)
+              (insert (format "@@hugo:{{< slide %s >}}@@\n" (string-join params " "))))
+            (forward-line 1)))
+        (set-marker end nil)))))
+
+(add-hook 'org-export-before-parsing-functions #'ecf/ox-hugo-auto-slides)
+
+;;;
